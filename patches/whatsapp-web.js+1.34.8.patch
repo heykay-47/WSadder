@@ -147,3 +147,16 @@ index 62de539..6778272 100644
                      [
                          Cmd,
                          'offline_progress_update_from_bridge',
+diff --git a/node_modules/whatsapp-web.js/src/structures/GroupChat.js b/node_modules/whatsapp-web.js/src/structures/GroupChat.js
+--- a/node_modules/whatsapp-web.js/src/structures/GroupChat.js
++++ b/node_modules/whatsapp-web.js/src/structures/GroupChat.js
+@@ -202,6 +202,9 @@ class GroupChat extends Chat {
+                     participantData[pId].code = rpcResultCode;
+                     participantData[pId].message =
+                         errorCodes[rpcResultCode] || errorCodes.default;
++                    participantData[pId].canSendPrivateInvite =
++                        rpcResultCode === 403 &&
++                        rpcResult.name === 'ParticipantRequestCodeCanBeSent';
+
+                     if (autoSendInviteV4 && rpcResultCode === 403) {
+                         let userChat,

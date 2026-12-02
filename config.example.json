@@ -1,0 +1,16 @@
+{
+  "excelFile": "",
+  "sheetName": "",
+  "phoneColumn": "Phone",
+  "nameColumn": "Name",
+  "addConsentColumn": "Allow WhatsApp Add",
+  "inviteConsentColumn": "Allow WhatsApp Invite",
+  "defaultCountryCode": "60",
+  "groupId": "",
+  "groupName": "",
+  "eventName": "",
+  "eventDate": "",
+  "inviteMessage": "Hi {name},\n\nHere's the WhatsApp group for {eventName} on {eventDate}:\n{link}",
+  "delayMsBetweenAdds": 1500,
+  "dryRun": true
+}

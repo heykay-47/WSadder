@@ -4,4 +4,6 @@ node_modules/
 .wwebjs_cache/
 .claude/
 add_log.json
-/contacts.xlsx
+*.xlsx
+/config.json
+/.wsadder/

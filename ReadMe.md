@@ -1,289 +1,111 @@
 <img width="1672" height="941" alt="WSadder" src="https://github.com/user-attachments/assets/aa3964b9-83c8-4441-9320-44c6aef7457f" />
 
-# [WSadder - WhatsApp Group Adder](https://www.dkly.net/projects/6)
+# WSadder
 
-[![Node.js](https://img.shields.io/badge/Node.js-18%2B-339933?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
-[![npm](https://img.shields.io/badge/npm-install-CB3837?style=for-the-badge&logo=npm&logoColor=white)](https://www.npmjs.com/)
-[![Excel](https://img.shields.io/badge/Excel-.xlsx-217346?style=for-the-badge&logo=microsoft-excel&logoColor=white)](https://www.npmjs.com/package/xlsx)
-[![WhatsApp Web](https://img.shields.io/badge/WhatsApp%20Web-unofficial-25D366?style=for-the-badge&logo=whatsapp&logoColor=white)](https://web.whatsapp.com/)
-[![Responsible Use](https://img.shields.io/badge/Use-responsibly-blue?style=for-the-badge)](#responsible-use)
+WSadder helps event organizers onboard consenting participants into a WhatsApp group using an Excel workbook. It previews the list offline, asks the organizer to confirm the exact group before a live run, and saves results in a separate workbook.
 
-Project by Lay Yang (DKLY) - [www.dkly.net](https://www.dkly.net)
-
-Project showcase: [www.dkly.net/projects/6](https://www.dkly.net/projects/6)
-
-Repository: [github.com/osscv/WSadder](https://github.com/osscv/WSadder)
-
-[WSadder](https://www.dkly.net/projects/6) is a WhatsApp automation tool designed to simplify participant onboarding for event organizers, teams, communities, and individuals. It enables bulk adding of contacts from Excel directly into WhatsApp groups, reducing the need to manually add participants one by one.
-
-Users can prepare a spreadsheet containing participant names and phone numbers, select a target WhatsApp group through WhatsApp Web, and let WSadder process the list efficiently. This helps reduce time, minimize human error, and keep group onboarding consistent when managing larger participant lists.
-
-The tool also includes a smart fallback mechanism: if a participant cannot be added directly because of privacy settings, permissions, or restrictions, WSadder can automatically send a personalized direct message with the group invitation link. Meanwhile, the Excel file is updated with detailed status results such as added, invited, skipped, or failed, making tracking and follow-up easier.
-
-WSadder is especially useful for workshops, training sessions, classes, volunteer programs, community events, and other organized activities where many confirmed participants need to be added to the correct WhatsApp group quickly and reliably.
-
-Use your own Excel file for the participant list.
-
-## Features
-
-- Bulk adding from Excel to WhatsApp groups
-- Automated fallback invites via direct message
-- Customizable invitation messages in `config.json`
-- International phone number normalization
-- Dry-run testing before real execution
-- Status tracking with Excel updates
-- Detailed run summary in `add_log.json`
-- Built-in safeguards for responsible and consent-based use
-
-## How It Works
-
-1. Prepare an Excel file with participant names and WhatsApp phone numbers.
-2. Run the setup wizard and select the Excel columns.
-3. Scan the WhatsApp Web QR code.
-4. Select the target WhatsApp group.
-5. WSadder processes each participant.
-6. If direct adding fails, WSadder can DM the participant with the group invite link.
-7. The Excel file is updated with each participant's result.
-
-## Use Cases
-
-WSadder is designed for legitimate group onboarding workflows where participants have already registered, confirmed, or agreed to join a WhatsApp group. It works as a bulk automation tool that helps reduce repetitive manual work when moving large Excel participant lists into WhatsApp groups.
-
-Common use cases include:
-
-- Event organizers adding confirmed attendees to an event update group
-- Workshop teams onboarding participants into session or announcement groups
-- University clubs, student societies, and class coordinators managing class or activity groups
-- Volunteer teams adding approved volunteers to operation or briefing groups
-- Community managers moving registered members into the correct interest, project, or support group
-- Training providers adding learners to course communication groups
-- Nonprofit or campaign teams coordinating registered participants, helpers, or joiners
-
-Instead of opening WhatsApp and adding each person manually, organizers can prepare an Excel file, select the target group, and let the tool process the list while writing the result back into the spreadsheet. When direct adding fails, the tool can use the configured invite message to DM the participant with the WhatsApp group link.
-
-This is best used for small to medium operational workflows where the contact list is trusted, consent-based, and relevant to the group being managed. It is not intended for cold outreach, mass marketing, scraping, spam, or adding people who did not ask to be contacted.
-
-## Responsible Use
-
-This project is not affiliated with, endorsed by, sponsored by, or officially connected to WhatsApp, Meta, or any of their subsidiaries. It is an unofficial tool/plugin that uses WhatsApp Web automation.
-
-Use this project only for legitimate communication with people who have agreed to be contacted or added to a group. Do not use this script for spam, harassment, scraping, scams, unauthorized marketing, impersonation, or any illegal activity.
-
-You are responsible for complying with WhatsApp's terms, local laws, privacy rules, and consent requirements. Always verify that your participant list is accurate and that recipients expect to receive the group invite or message.
-
-Using automation with WhatsApp may carry risks, including temporary limits, failed actions, account restrictions, or account suspension, especially if you abuse the tool, contact people without consent, send spam, or violate WhatsApp's terms or applicable laws. Use this project at your own risk.
-
-The author is not responsible for bans, account restrictions, data loss, legal issues, misuse, or any damages caused by using this project.
-
-## Requirements
-
-- Node.js 18 or newer
-- npm
-- A WhatsApp account that can access the target group
-- Admin permission in the target WhatsApp group is recommended, especially for adding participants and fetching invite links
-- An Excel `.xlsx` file with a header row containing participant names and WhatsApp phone numbers
-
-Check your installed Node.js and npm versions:
-
-```bash
-node -v
-npm -v
-```
-
-Install Node.js:
-
-| Platform | Recommended install method |
-| --- | --- |
-| Windows | Download the LTS installer from [nodejs.org](https://nodejs.org/) and run it |
-| Ubuntu/Debian | Use NodeSource or your package manager, then install Node.js 18+ |
-| macOS | Download from [nodejs.org](https://nodejs.org/) or install with Homebrew using `brew install node` |
-| Other Linux | Use your distribution package manager, NodeSource, `nvm`, or another trusted Node.js installer |
-
-Ubuntu/Debian example using NodeSource:
-
-```bash
-curl -fsSL https://deb.nodesource.com/setup_lts.x | sudo -E bash -
-sudo apt-get install -y nodejs
-```
+Project by [Lay Yang (DKLY)](https://www.dkly.net/projects/6). WSadder uses unofficial WhatsApp Web automation. It is not affiliated with WhatsApp or Meta.
 
 ## Install
 
-Install the project dependencies from `package.json`:
+Use Node.js 22.22.2 or newer in the 22.x series, 24.15.0 or newer in the 24.x series, or 26.x. Use the bundled npm or a compatible npm version listed in `package.json`. Install from the lockfile:
 
 ```bash
-npm install
+npm ci
+npm run check:install
 ```
 
-This installs:
+Keep dev dependencies and install scripts enabled. `patch-package` applies the QR login compatibility patch during installation. The install check requires Git on `PATH`. Puppeteer downloads the browser it needs for WhatsApp. On CI or a machine that only needs preview and tests, set `PUPPETEER_SKIP_DOWNLOAD=true` for `npm ci`.
 
-- `whatsapp-web.js` - WhatsApp Web automation client
-- `qrcode-terminal` - prints the WhatsApp login QR code in the terminal
-- `xlsx` - reads and updates Excel spreadsheets
+On Linux, Chromium needs its system libraries and a working sandbox. WSadder keeps the sandbox enabled. The install check verifies the local packages and patch without launching a browser. Retire the patch only after an unpatched version passes fresh QR login, saved-session startup, and group discovery. Review SheetJS advisories before upgrading or accepting workbooks from a new source. Use workbooks you trust.
 
-If you need to install the dependencies manually, run:
+## Prepare and preview an event
 
-```bash
-npm install whatsapp-web.js qrcode-terminal xlsx
-```
+Use an `.xlsx` workbook with headers in row 1. The default headers are:
 
-## Setup
+| Header | Purpose |
+| --- | --- |
+| `Name` | Participant name used in a personalized invite |
+| `Phone` | WhatsApp phone number |
+| `Allow WhatsApp Add` | Permission to add the participant directly to the group |
+| `Allow WhatsApp Invite` | Permission to send a group invitation by direct message |
 
-1. Put your Excel `.xlsx` file in the project folder. Use fake participant data for testing.
-2. Run the setup wizard:
+Use a literal `yes`, `true`, or `1` to record consent. A formula, blank cell, or missing consent column grants no permission. Store phone numbers as text so Excel preserves leading zeros. Formula-generated phone numbers are skipped because Excel's cached value may be stale. WSadder accepts `+` and `00` international prefixes. Set the default country calling code for local numbers, for example `60`, `SG`, or `Singapore`. If several rows resolve to the same phone, the first row is used and the others are reported as duplicates.
 
 ```bash
 npm run setup
+npm run preview
 ```
 
-3. Choose the Excel file.
-4. Choose the phone number column.
-5. Choose the name column.
-6. Enter the default country code, for example `60` for Malaysia.
-7. Enter the event name and event date.
-8. Scan the WhatsApp QR code when prompted.
-9. Choose the target WhatsApp group.
+Setup saves the workbook, sheet, column mapping, and event settings locally. Preview reports eligible, invalid, missing, and duplicate rows. It also counts consent for each action and shows masked examples. Preview does not start WhatsApp, check registration or membership, or write to the workbook, settings, or run log. `npm start` opens the same preview when the profile has `"dryRun": true`, the default.
 
-The setup saves your choices in `config.json`.
-
-By default, `config.json` has `"dryRun": true` so the app does not add or message anyone accidentally. Set it to `false` only when your real Excel file, WhatsApp group, and message are ready.
-
-## Safety Checklist
-
-Before running with real contacts:
-
-- Confirm that participants agreed to be contacted or added to the group
-- Run setup and verify the selected WhatsApp group
-- Review `config.json`, especially `inviteMessage`, `eventName`, and `eventDate`
-- Keep `"dryRun": true` for testing
-- Set `"dryRun": false` only when you are ready for real adding or messaging
-- Start with a small test list before processing a large Excel file
-
-## Usage
-
-Start the full add/invite run:
-
-```bash
-npm start
-```
-
-List WhatsApp groups and reselect the configured group:
+## Choose a group and start a live run
 
 ```bash
 npm run list-groups
+npm start -- --live
 ```
 
-Run setup again:
+Scan the startup QR from **WhatsApp > Linked devices > Link a device** when prompted. In the group picker, type a filter, select a numbered result, or use `n` and `p` to page. Same-name groups display separate IDs. Press Enter to cancel the selection. You can choose a group in `list-groups` or when a live run has no verified group.
+
+Live runs require an interactive terminal. Review the account, exact group ID, workbook, sheet, and contact actions. Type `YES` only if they match the event you intend to run. Setup, listing groups, or cancelling the confirmation does not contact participants.
+
+| Mode | What it does |
+| --- | --- |
+| `--mode add` | Default. Try direct adds only for participants who consented to them. |
+| `--mode fallback` | Try direct adds for participants who consented. Send a private invitation on an explicit eligible refusal or when the participant consented only to an invitation. |
+| `--mode invite-only` | Send private invitations only to participants who consented to receive them. |
+
+Use invitations only for people who agreed to receive them. WSadder stops on rate limits and ambiguous add results. It does not use a failure or a lack of permission as a reason to send a DM. Your account needs permission for the selected group and the action you choose.
+
+For example, run an event with DM fallback:
 
 ```bash
-npm run setup
+npm start -- --live --mode fallback
 ```
 
-## Configuration
+An invitation run shows a sample message with a placeholder instead of the real invite link. Customize `inviteMessage` in the local profile JSON. Supported placeholders are `{name}`, `{eventName}`, `{eventDate}`, and `{link}`. Include `{link}`. Fill in the event name and date if referenced.
 
-The main settings are stored in `config.json`:
+## Recover a run and review results
 
-| Field | Description |
-| --- | --- |
-| `excelFile` | Excel file to read and update |
-| `phoneColumn` | Header name for the WhatsApp phone number column |
-| `nameColumn` | Header name for the participant name column |
-| `defaultCountryCode` | Country code added to local numbers, for example `60`, `65`, `SG`, or `Singapore` |
-| `groupName` | Display name of the selected WhatsApp group |
-| `groupId` | WhatsApp group ID saved after group selection |
-| `eventName` | Event name used in the invite message |
-| `eventDate` | Event date used in the invite message |
-| `inviteMessage` | Customizable DM message template used when direct adding fails |
-| `delayMsBetweenAdds` | Delay between each contact, in milliseconds |
-| `dryRun` | Set to `true` to test without adding or messaging users |
+Each live run records a run ID. Results are written to a new `.xlsx` file in the run directory with a `WhatsApp Add Status` column on the selected sheet. The source workbook stays unchanged. The copy preserves worksheets and supported Excel properties. Excel objects such as charts, drawings, or tables may be omitted from the copy.
 
-### Custom DM Invite Message
-
-When WSadder cannot add a participant directly to the group, it can send a fallback DM using the `inviteMessage` value in `config.json`.
-
-You can customize the message text:
-
-```json
-{
-  "inviteMessage": "Hi {name},\n\nYou're confirmed for {eventName} on {eventDate}. Please join the WhatsApp group here:\n{link}\n\nThank you!"
-}
+```bash
+npm run history
+npm run follow-up -- RUN_ID
+npm run resume -- RUN_ID
 ```
 
-Available placeholders:
+History shows counts for local runs. Follow-up exports a JSON list of worksheet row numbers, statuses, and reasons. Use `--output PATH` for a new location. It never overwrites a file or contacts people. A legacy `add_log.json` is listed as summary counts and is not modified.
 
-- `{name}` - participant name from Excel
-- `{eventName}` - event name from `config.json`
-- `{eventDate}` - event date from `config.json`
-- `{link}` - WhatsApp group invitation link
+Resume requires the original workbook contents, profile mapping, WhatsApp account, and group ID. Review the run before confirming the remaining actions. WSadder skips recorded outcomes and marks a contact **needs review** when WhatsApp may have accepted an action before WSadder could record the result. It does not retry that contact automatically. In the same storage directory, a new run for the same account and group is blocked if it uses the same workbook and sheet or includes a contact already attempted. Keep using the same storage directory for an event. Verify uncertain outcomes in WhatsApp before contacting those people again.
 
-## Phone Number Formats
+## Reuse settings with local profiles
 
-Phone numbers are normalized before sending to WhatsApp. Supported formats include:
-
-- Local numbers using `defaultCountryCode`, for example `01162383838`
-- International numbers with `+`, for example `+60-1162383838`
-- International numbers with separators, for example `+1 (415) 555-0101`
-- International dialing prefix `00`, for example `00601162383838`
-
-International numbers work for any country when the phone number includes the country code. Examples:
-
-| Country/region | Example input | Normalized WhatsApp number |
-| --- | --- | --- |
-| Malaysia | `+60-1162383838` | `601162383838` |
-| Singapore | `+65 9123 4567` | `6591234567` |
-| China | `+86 138 0013 8000` | `8613800138000` |
-| USA | `+1 (415) 555-0101` | `14155550101` |
-| UK | `+44 7700 900123` | `447700900123` |
-| Thailand | `+66 81 234 5678` | `66812345678` |
-| Hong Kong | `+852 5123 4567` | `85251234567` |
-| Taiwan | `+886 912 345 678` | `886912345678` |
-| Vietnam | `+84 912 345 678` | `84912345678` |
-
-For local numbers without `+` or `00`, set `defaultCountryCode` to the correct country code first. Supported country aliases include `MY`, `SG`, `CN`, `US`, `USA`, `UK`, `GB`, `TH`, `HK`, `TW`, `VN`, and full country names such as `Singapore`, `China`, `Thailand`, `Hong Kong`, `Taiwan`, and `Vietnam`.
-
-Masked or incomplete values such as `+6011-2373-XXX` are skipped because WhatsApp requires a complete numeric phone number.
-
-## Excel Output
-
-During a run, the tool adds or updates a column named:
-
-```text
-WhatsApp Add Status
+```bash
+npm run setup -- --profile spring-workshop
+npm run list-groups -- --profile spring-workshop
+npm run preview -- --profile spring-workshop
+npm run profiles
 ```
 
-Each row is updated with the result for that participant, such as added, invited by DM, already in group, skipped, or failed.
+Each profile has its own workbook mapping, event settings, template, and group ID. Commands without `--profile` use `default`. Profile names use letters, numbers, underscores, and hyphens. Resume uses the originating profile.
 
-The script also writes a run summary to:
+Settings and run records live in `.wsadder/` by default. Set `WSADDER_HOME` to put them in another private local directory. Avoid sharing, syncing, or committing workbooks, session directories, or run results. Review and delete old run directories when no longer needed. Keep journals for runs you might resume, and verify uncertain results before discarding their records.
 
-```text
-add_log.json
+If you have a legacy `config.json`, keep a local copy before updating. WSadder reads it when there is no local default profile. To copy its settings without overwriting an existing profile:
+
+```bash
+node index.js --migrate-config
 ```
 
-## Troubleshooting
+With the default storage location, WSadder reuses an existing `.wwebjs_auth/` session. New sessions are saved under the chosen storage directory in `auth/`. A startup timeout does not mean the saved login is broken. Check that WhatsApp Web opens and the network is stable before trying again.
 
-| Issue | What to check |
-| --- | --- |
-| QR code does not work | Make sure WhatsApp Web is reachable and scan with the correct WhatsApp account |
-| WhatsApp disconnects during a batch | The batch stops and saves its completed results. The interrupted row is left unchanged, so check whether its add or invite went through before retrying it. Restart WSadder and scan the startup QR if prompted. |
-| `auth timeout` or `Waiting failed` during startup | Run `npm install` so `patches/whatsapp-web.js+1.34.8.patch` is applied: it makes the QR login work with WhatsApp Web's new `/login/` page. If Chrome also reports a network change, stabilize the connection before retrying. A timeout alone does not mean the saved login is broken. |
-| Group is not listed | Wait for WhatsApp Web sync, then run `npm run list-groups` again |
-| Invite link cannot be fetched | Make sure your WhatsApp account has permission to access or generate the group invite link |
-| Participants are skipped | Check the selected phone column and phone number format |
-| Messages are not sent | Confirm `dryRun` is `false` and the recipient is registered on WhatsApp |
-| Too many failures or limits | Stop the run and review WhatsApp account limits, consent, and message frequency |
+## Verify changes offline
 
-## Git Notes
+```bash
+npm run check:install
+npm test
+```
 
-Do not commit local runtime files such as:
-
-- `node_modules/`
-- `.wwebjs_auth/`
-- `.wwebjs_cache/`
-- `add_log.json`
-
-These are already listed in `.gitignore`.
-
-## Notes
-
-- Keep WhatsApp Web logged in while the script is running.
-- Large WhatsApp accounts may take longer to sync group data.
-- Use the tool responsibly and avoid adding or messaging people who did not consent to be contacted.
+The tests use synthetic workbooks and fake WhatsApp responses. For a manual compatibility check, use an approved test account to verify fresh QR login, saved-session startup, group listing, and disconnect handling. No participant adds or messages are needed for that check.
