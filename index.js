@@ -4,7 +4,8 @@ const readline = require('node:readline');
 const { createHash } = require('node:crypto');
 const { createSettingsStore, profileName, writeNew } = require('./lib/settings');
 const { countryCode, exportLimitations, loadRows, readWorkbook, resultsBuffer, sheetHeaders } = require('./lib/workbook');
-const { createRun, forAccount, hasPriorContact, journal, listRuns, readRun, runReport } = require('./lib/run-log');
+const { createRun, forAccount, forWorkbook, journal, listRuns, priorOutcomes, readRun, runReport } = require('./lib/run-log');
+const { matchesRunWorkbook, readCurrentSource, writeSourceStatuses } = require('./lib/workbook-writeback');
 const { MODES, actionsAllowed, maskPhone, processRows, renderInvite } = require('./lib/run');
 
 const HELP = `WSadder
@@ -75,20 +76,25 @@ function createPrompter(input, output, signal) {
   }
   return {
     close,
-    ask(text) {
-      if (closed || signal?.aborted) return Promise.resolve(null);
+    ask(text, sessionSignal) {
+      if (closed || signal?.aborted || sessionSignal?.aborted) return Promise.resolve(null);
       rl ??= readline.createInterface({ input, output, terminal: !!input.isTTY });
       rl.once('SIGINT', close);
       return new Promise(resolve => {
-        const cancel = () => resolve(null);
-        const finish = answer => {
+        const cleanup = () => {
           rl.removeListener('close', cancel);
           signal?.removeEventListener('abort', close);
+          sessionSignal?.removeEventListener('abort', close);
           rl.removeListener('SIGINT', close);
+        };
+        const cancel = () => { cleanup(); resolve(null); };
+        const finish = answer => {
+          cleanup();
           resolve(answer.trim());
         };
         rl.once('close', cancel);
         signal?.addEventListener('abort', close, { once: true });
+        sessionSignal?.addEventListener('abort', close, { once: true });
         rl.question(text, finish);
       });
     },
@@ -163,14 +169,18 @@ function printPreview(ctx, workbook) {
   ctx.show('Offline preview only. WhatsApp account, group membership and phone registration were not checked.');
 }
 
-async function pickGroup(ctx, session, selected) {
-  const groups = await session.listGroups();
+function printGroups(ctx, groups) {
   if (!groups.length) {
     ctx.show('No groups found on this WhatsApp account.');
-    return null;
-  }
-  if (!ctx.interactive) {
+  } else {
     groups.forEach(group => ctx.show(`${display(group.name)} [${display(group.id)}]`));
+  }
+}
+
+async function pickGroup(ctx, session, selected) {
+  const groups = await session.listGroups();
+  if (!groups.length || !ctx.interactive) {
+    printGroups(ctx, groups);
     return null;
   }
   let filter = '';
@@ -181,7 +191,8 @@ async function pickGroup(ctx, session, selected) {
     const choices = matches.slice(page * 20, page * 20 + 20);
     ctx.show(`Groups ${choices.length ? page * 20 + 1 : 0}–${page * 20 + choices.length} of ${matches.length}:`);
     choices.forEach((group, i) => ctx.show(`  ${i + 1}. ${display(group.name)} [${display(group.id)}]${group.id === selected ? ' (saved)' : ''}`));
-    const answer = await ctx.ask('Pick a number, enter a filter, use / to clear the filter, n/p for more, or Enter to cancel: ');
+    const answer = await ctx.ask('Pick a number, enter a filter, use / to clear the filter, n/p for more, or Enter to cancel: ', session.signal);
+    session.assertConnected();
     if (!answer) return null;
     if (/^[1-9]\d*$/.test(answer)) {
       if (choices[Number(answer) - 1]) return choices[Number(answer) - 1];
@@ -216,7 +227,7 @@ async function verifyGroup(ctx, session, settings, run) {
   return verified;
 }
 
-async function confirm(ctx, account, group, workbook, settings, mode, count) {
+async function confirm(ctx, account, group, workbook, settings, mode, count, session) {
   const actions = {
     add: 'direct adds only', fallback: 'direct adds and eligible DM invitations', 'invite-only': 'DM invitations only',
   };
@@ -229,8 +240,10 @@ async function confirm(ctx, account, group, workbook, settings, mode, count) {
   }
   const limitation = exportLimitations(workbook);
   if (limitation) ctx.show(limitation);
-  ctx.show('The original workbook will stay unchanged. Keep it for Excel features the results copy cannot preserve.');
-  return await ctx.ask('Type YES to confirm this group and these contact actions: ') === 'YES';
+  ctx.show('This run updates the WhatsApp Add Status column in the source workbook and saves a separate results copy.');
+  const answer = await ctx.ask('Type YES to confirm this group and these contact actions: ', session.signal);
+  session.assertConnected();
+  return answer === 'YES';
 }
 
 function mappingFingerprint(settings) {
@@ -253,7 +266,7 @@ function exportResults(run, workbook, report) {
 
 function verifyResume(run, workbook, settings) {
   const meta = run.meta;
-  if (meta.fingerprint !== workbook.fingerprint || meta.sheetName !== workbook.sheetName ||
+  if (!matchesRunWorkbook(run, workbook) || meta.sheetName !== workbook.sheetName ||
       meta.mapping !== mappingFingerprint(settings)) {
     throw new Error('Workbook, sheet, or profile settings changed. Restore the original inputs before resuming.');
   }
@@ -263,28 +276,43 @@ function formatCounts(counts) {
   return Object.entries(counts).map(([status, count]) => `${status}: ${count}`).join(' | ') || 'No rows.';
 }
 
+const LIVE_LABELS = {
+  'invite eligible': 'could not be added directly, sending an invite',
+};
+
+function liveLog(ctx, workbook, report) {
+  const rows = new Map(workbook.rows.map(row => [row.number, row]));
+  const total = report.rows.filter(row => row.status === 'not attempted').length;
+  const started = new Set();
+  return event => {
+    if (event.kind === 'intent') return;
+    const row = rows.get(event.row);
+    started.add(event.row);
+    const who = `Row ${event.row} ${display(row.name || '(no name)')} (${maskPhone(row.phone)})`;
+    const status = LIVE_LABELS[event.status] ?? event.status;
+    ctx.show(`[${started.size}/${total}] ${who}: ${status}${event.reason ? ` (${display(event.reason)})` : ''}`);
+  };
+}
+
 async function executeBatch(ctx, session, group, account, workbook, settings, mode, previous) {
-  return forAccount(ctx.home, account.id, async () => {
+  const sourceFile = fs.realpathSync(workbook.filePath);
+  return forAccount(ctx.home, account.id, () => forWorkbook(ctx.home, sourceFile, async () => {
+    readCurrentSource(workbook, sourceFile);
     let run = previous ? readRun(ctx.home, previous.meta.id) : null;
-    if (!run) {
-      const runs = listRuns(ctx.home);
-      const match = runs.find(({ meta }) =>
-        meta.fingerprint === workbook.fingerprint && meta.sheetName === workbook.sheetName &&
-        meta.accountId === account.id && meta.groupId === group.id) ??
-        hasPriorContact(runs, account.id, group.id, workbook.rows.filter(row => row.kind === 'eligible' && actionsAllowed(row, mode)));
-      if (match) throw new Error(`This workbook or its contacts already have run ${match.meta.id}. Use --resume or --follow-up.`);
-      run = createRun(ctx.home, {
-        profile: ctx.profile, accountId: account.id, groupId: group.id, mode,
-        fingerprint: workbook.fingerprint, sheetName: workbook.sheetName, mapping: mappingFingerprint(settings),
-        rows: workbook.rows.map(({ number, kind }) => ({ number, kind })),
-      });
-    }
+    run ??= createRun(ctx.home, {
+      profile: ctx.profile, accountId: account.id, groupId: group.id, mode,
+      fingerprint: workbook.fingerprint, sheetName: workbook.sheetName, mapping: mappingFingerprint(settings),
+      rows: workbook.rows.map(({ number, kind }) => ({ number, kind })),
+    });
+    const prior = priorOutcomes(listRuns(ctx.home).filter(({ meta }) => meta.id !== run.meta.id), account.id, group.id);
     ctx.show(`Run ID: ${run.meta.id}`);
     const log = journal(run);
+    const live = liveLog(ctx, workbook, runReport(run));
     let stopped;
     try {
       stopped = await processRows({
-        session, group, settings, mode, rows: workbook.rows, events: run.events, journal: log, signal: ctx.signal,
+        session, group, settings, mode, rows: workbook.rows, events: run.events, signal: ctx.signal, prior,
+        journal: { append(event) { log.append(event); live(event); } },
       });
     } catch (error) {
       const knownStops = new Map([
@@ -304,24 +332,39 @@ async function executeBatch(ctx, session, group, account, workbook, settings, mo
     } catch {
       throw new Error(`Could not export the results workbook. The journal is available through --history and --resume ${run.meta.id}.`);
     }
+    try {
+      if (writeSourceStatuses(run, { ...workbook, filePath: sourceFile }, report.rows)) {
+        ctx.show(`Updated source workbook: ${display(workbook.filePath)}`);
+      }
+    } catch (error) {
+      throw new Error(`Could not update the source workbook. The results copy is available. ${error.message}`);
+    }
     if (stopped) {
       throw new Error(`${stopped} Review run ${run.meta.id} with --follow-up before resuming.`);
     }
     if (report.counts['needs review']) ctx.show('Review uncertain rows before contacting those people again.');
-  });
+  }));
 }
 
 async function executeLive(ctx, args, settings, previous) {
   const workbook = workbookFor(ctx, settings);
   if (previous) verifyResume(previous, workbook, settings);
-  const mode = previous?.meta.mode ?? args.mode ?? 'add';
-  if (!MODES.includes(mode)) throw new Error('The run has an unsupported contact mode.');
+  const mode = previous?.meta.mode ?? args.mode ?? settings.contactMode;
+  if (!MODES.includes(mode)) throw new Error('Contact mode must be add, fallback or invite-only. Check contactMode in your settings.');
   const ready = workbook.rows.filter(row => row.kind === 'eligible' && actionsAllowed(row, mode));
-  if (!ready.length) throw new Error('No valid rows consented to the enabled contact actions. Run --preview to review the workbook.');
+  const groupsOnly = !ready.length && args.command === 'start' && !args.live && !args.mode && ctx.interactive;
+  if (!ready.length && !groupsOnly) {
+    throw new Error('No valid rows consented to the enabled contact actions. Run --preview to review the workbook.');
+  }
   if (mode !== 'add') renderInvite(settings, 'Example participant', '[group invite link]');
   if (!ctx.interactive) throw new Error('Live runs need an interactive terminal and confirmation.');
+  if (groupsOnly) ctx.show('No valid rows consented to the enabled contact actions. Reading WhatsApp groups only.');
   const session = await ctx.connect({ authDir: ctx.store.authDir, output: ctx.output, signal: ctx.signal });
   try {
+    if (groupsOnly) {
+      printGroups(ctx, await session.listGroups());
+      return;
+    }
     const account = await session.account();
     if (!account?.id) throw new Error('Could not verify the linked WhatsApp account.');
     if (previous && previous.meta.accountId !== account.id) throw new Error('The linked account does not match the original run.');
@@ -332,7 +375,7 @@ async function executeLive(ctx, args, settings, previous) {
     }
     const remaining = new Set(previous ? runReport(previous).rows.filter(row => row.status === 'not attempted').map(row => row.row) : []);
     const count = previous ? ready.filter(row => remaining.has(row.number)).length : ready.length;
-    if (!await confirm(ctx, account, group, workbook, settings, mode, count)) {
+    if (!await confirm(ctx, account, group, workbook, settings, mode, count, session)) {
       ctx.show('Cancelled. No contacts were changed.');
       return;
     }

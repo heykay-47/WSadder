@@ -11,6 +11,7 @@
   "eventName": "",
   "eventDate": "",
   "inviteMessage": "Hi {name},\n\nHere's the WhatsApp group for {eventName} on {eventDate}:\n{link}",
+  "contactMode": "fallback",
   "delayMsBetweenAdds": 1500,
   "dryRun": true
 }

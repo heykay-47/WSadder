@@ -29,6 +29,8 @@ const session = {
       process.stdin.pause();
     }
     const phone = contact.split('@')[0];
+    if (scenario.noAnswer?.includes(phone)) return { code: null, status: 'unknown' };
+    if (scenario.unparsed?.includes(phone)) return { code: null, status: 'unparsed', shape: 'AddParticipantsResponseSuccess:otherMixin' };
     return { code: scenario.codes?.[phone] ?? 200, status: scenario.inviteEligible?.includes(phone) ? 'invite-eligible' : undefined };
   },
   async getInviteLink(group) {

@@ -3,6 +3,8 @@
 const assert = require('node:assert/strict');
 const { EventEmitter, getEventListeners } = require('node:events');
 const test = require('node:test');
+const { Client } = require('whatsapp-web.js');
+const { TargetCloseError } = require('puppeteer-core/internal/common/Errors.js');
 const { connectWhatsApp } = require('../lib/whatsapp-client');
 
 const groupId = '100000000000000001@g.us';
@@ -60,6 +62,73 @@ function deferred() {
   const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
+
+test('the navigation check ignores target-close errors and propagates unrelated errors', async (t) => {
+  const frame = { parentFrame: () => null, url: () => 'https://web.whatsapp.com/' };
+
+  await t.test('page closes during evaluate', async () => {
+    const client = new Client();
+    const page = new EventEmitter();
+    page.closed = false;
+    page.isClosed = () => page.closed;
+    page.evaluate = async () => {
+      page.closed = true;
+      const error = new Error('Protocol error (Runtime.callFunctionOn): Target closed');
+      error.name = 'TargetCloseError';
+      throw error;
+    };
+    client.pupPage = page;
+    client._registerFramenavigatedHandler();
+
+    const [onFrameNavigated] = page.listeners('framenavigated');
+    await assert.doesNotReject(onFrameNavigated(frame));
+  });
+
+  await t.test('browser disconnects while the page reports open', async () => {
+    const client = new Client();
+    const page = new EventEmitter();
+    page.isClosed = () => false;
+    page.evaluate = async () => {
+      const error = new Error('Protocol error (Runtime.callFunctionOn): Target closed');
+      error.name = 'TargetCloseError';
+      throw error;
+    };
+    client.pupBrowser = { connected: false };
+    client.pupPage = page;
+    client._registerFramenavigatedHandler();
+
+    const [onFrameNavigated] = page.listeners('framenavigated');
+    await assert.doesNotReject(onFrameNavigated(frame));
+  });
+
+  await t.test('page remains open during evaluate', async () => {
+    const client = new Client();
+    const page = new EventEmitter();
+    page.isClosed = () => false;
+    const error = new Error('synthetic page evaluation failure');
+    page.evaluate = async () => { throw error; };
+    client.pupPage = page;
+    client._registerFramenavigatedHandler();
+
+    const [onFrameNavigated] = page.listeners('framenavigated');
+    await assert.rejects(onFrameNavigated(frame), (actual) => actual === error);
+  });
+});
+
+test('a target closing during navigation does not crash before connection state updates', async () => {
+  const client = new Client();
+  const page = new EventEmitter();
+  const pending = deferred();
+  page.isClosed = () => false;
+  page.evaluate = () => pending.promise;
+  client.pupPage = page;
+  client.pupBrowser = { connected: true };
+  client._registerFramenavigatedHandler();
+  const handler = page.listeners('framenavigated')[0];
+  const result = handler({ parentFrame: () => null, url: () => 'https://web.whatsapp.com/' });
+  pending.reject(new TargetCloseError('Protocol error (Runtime.callFunctionOn): Target closed'));
+  await assert.doesNotReject(result);
+});
 
 test('authenticated and ready events in either order produce one session without a pre-ready group query', async (t) => {
   for (const order of [
@@ -427,15 +496,25 @@ test('a pending or missing acknowledgement is never recorded as sent', async () 
   }
 });
 
-test('a new QR, socket timeout, page crash, main frame navigation, or cancellation closes a ready session', async (t) => {
-  for (const cause of ['qr', 'change_state', 'crash', 'navigation', 'abort']) {
+test('a main-frame route change keeps a ready session open', async () => {
+  const client = new FakeClient();
+  const session = await connect(client);
+  client.pupPage.emit('framenavigated', { parentFrame: () => null, url: () => 'https://web.whatsapp.com/' });
+  session.assertConnected();
+  assert.equal(client.destroyCalls, 0);
+  client.emit('disconnected', 'LOGOUT');
+  assert.throws(() => session.assertConnected(), expectCode('WA_DISCONNECTED'));
+  await session.close();
+});
+
+test('a new QR, socket timeout, page crash, or cancellation closes a ready session', async (t) => {
+  for (const cause of ['qr', 'change_state', 'crash', 'abort']) {
     await t.test(cause, async () => {
       const controller = new AbortController();
       const client = new FakeClient();
       const session = await connect(client, { signal: controller.signal });
       if (cause === 'abort') controller.abort(privateError);
       else if (cause === 'crash') client.pupPage.emit('error', new Error(privateError));
-      else if (cause === 'navigation') client.pupPage.emit('framenavigated', { parentFrame: () => null });
       else client.emit(cause, cause === 'change_state' ? 'TIMEOUT' : 'new-qr');
       assert.throws(() => session.assertConnected(), expectCode(cause === 'abort' ? 'WA_ABORTED' : 'WA_DISCONNECTED'));
       await session.close();
@@ -443,4 +522,42 @@ test('a new QR, socket timeout, page crash, main frame navigation, or cancellati
       assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
     });
   }
+});
+
+test('the add reply parser finds the participant result under any wrapper key', async () => {
+  const { LoadUtils } = require('whatsapp-web.js/src/util/Injected/Utils');
+  let reply;
+  const modules = {
+    WAWebWidToJid: { widToGroupJid: (id) => id, widToUserJid: (id) => id },
+    WASmaxGroupsAddParticipantsRPC: { sendAddParticipantsRPC: async () => reply },
+  };
+  const previous = globalThis.window;
+  globalThis.window = { require: (name) => modules[name] ?? {} };
+  try {
+    LoadUtils();
+    const parse = (value) => { reply = value; return window.WWebJS.getAddParticipantsRpcResult('group', 'user'); };
+    const success = (key, mixins) => ({ name: 'AddParticipantsResponseSuccess', value: { addParticipant: [{ [key]: { value: { addParticipantsParticipantMixins: mixins } } }] } });
+    const original = 'addParticipantsParticipantAddedOrNonRegisteredWaUserParticipantErrorLidResponseMixinGroup';
+    assert.equal((await parse(success(original, { value: {} }))).code, 200);
+    const refused = await parse(success('someOtherMixinGroup', { name: 'ParticipantRequestCodeCanBeSent', value: { error: '403', addRequestCode: 'c' } }));
+    assert.equal(refused.code, 403);
+    assert.equal(refused.name, 'ParticipantRequestCodeCanBeSent');
+    const unknown = await parse({ name: 'AddParticipantsResponseSuccess', value: { addParticipant: [{ unexpectedKey: {} }] } });
+    assert.equal(unknown.code, undefined);
+    assert.equal(unknown.shape, 'AddParticipantsResponseSuccess:{unexpectedKey{}}');
+    const nested = await parse({ name: 'AddParticipantsResponseSuccess', value: { addParticipant: [{ k: { name: 'Variant', value: { other: { error: '403' } } } }] } });
+    assert.equal(nested.shape, 'AddParticipantsResponseSuccess:{k<Variant>{value{other{error}}}}');
+    modules.WASmaxGroupsAddParticipantsRPC.sendAddParticipantsRPC = async () => { throw new Error('send failed'); };
+    assert.equal((await parse(null)).code, 400);
+  } finally {
+    globalThis.window = previous;
+  }
+});
+
+test('an unreadable add reply reaches the runner as unparsed, with its shape', async () => {
+  const client = new FakeClient();
+  client.group.addParticipants = async () => ({ [contactId]: { code: undefined, shape: 'AddParticipantsResponseSuccess:otherMixin' } });
+  const session = await connect(client);
+  assert.deepEqual(await session.add(groupId, contactId), { code: null, status: 'unparsed', shape: 'AddParticipantsResponseSuccess:otherMixin' });
+  await session.close();
 });

@@ -4,8 +4,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
+const { PassThrough, Writable } = require('node:stream');
 const { test } = require('node:test');
 const XLSX = require('xlsx');
+const { runCLI } = require('../index');
 
 const entry = path.join(__dirname, '..', 'index.js');
 const fakeEntry = path.join(__dirname, '..', 'fixtures', 'fake-cli.cjs');
@@ -95,6 +97,40 @@ test('live CLI rejects an invalid mapping before it opens WhatsApp', (t) => {
   assert.doesNotMatch(result.stdout, /Starting WhatsApp/i);
 });
 
+test('interactive start lists groups without contact consent, while explicit live runs stop', (t) => {
+  const root = fixture(t, [['One', '+12025550101', false, false]]);
+  const config = path.join(root, 'config.json');
+  const workbook = path.join(root, 'input.xlsx');
+  fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config)), dryRun: false }));
+  const configBefore = fs.readFileSync(config);
+  const workbookBefore = fs.readFileSync(workbook);
+
+  const started = fakeCLI(root, ['YES'], {});
+  assert.equal(started.status, 0, started.stderr);
+  assert.match(started.stdout, /no valid rows consented/i);
+  assert.match(started.stdout, /Example group \[test-group@g\.us\]/);
+  assert.doesNotMatch(started.stdout, /Type YES/);
+
+  const live = fakeCLI(root, ['YES'], {}, '--live');
+  assert.equal(live.status, 1);
+  assert.match(live.stderr, /no valid rows consented/i);
+  assert.doesNotMatch(live.stdout, /Example group/);
+
+  const explicitMode = fakeCLI(root, ['YES'], {}, '--mode', 'add');
+  assert.equal(explicitMode.status, 1);
+  assert.match(explicitMode.stderr, /no valid rows consented/i);
+
+  const noninteractive = cli(root);
+  assert.equal(noninteractive.status, 1);
+  assert.match(noninteractive.stderr, /no valid rows consented/i);
+  assert.doesNotMatch(noninteractive.stdout, /Starting WhatsApp/);
+
+  assert.deepEqual(providerCalls(root), []);
+  assert.deepEqual(fs.readFileSync(config), configBefore);
+  assert.deepEqual(fs.readFileSync(workbook), workbookBefore);
+  assert.equal(fs.existsSync(path.join(root, '.wsadder')), false);
+});
+
 test('a changed group ID and cancelled confirmation produce no contact writes', (t) => {
   const root = fixture(t, [['One', '+12025550101', true]]);
   const config = path.join(root, 'config.json');
@@ -111,7 +147,37 @@ test('a changed group ID and cancelled confirmation produce no contact writes', 
   assert.deepEqual(providerCalls(root), [{ kind: 'add', group: 'same-name@g.us', contact: '12025550101@c.us' }]);
 });
 
-test('results preserve other sheets and write status to the physical row', (t) => {
+test('a disconnected session interrupts confirmation without contacting anyone', async (t) => {
+  const root = fixture(t, [['One', '+12025550101', true]]);
+  const controller = new AbortController();
+  const input = new PassThrough();
+  let text = '';
+  let contacted = false;
+  const output = new Writable({
+    write(chunk, _encoding, callback) {
+      text += chunk.toString();
+      if (text.includes('Type YES')) queueMicrotask(() => controller.abort(new Error('WhatsApp connection was lost.')));
+      callback();
+    },
+  });
+  const session = {
+    signal: controller.signal,
+    account: async () => ({ id: '12025559999@c.us' }),
+    getGroup: async id => ({ id, name: 'Example', participantIds: [] }),
+    assertConnected() { controller.signal.throwIfAborted(); },
+    lookup() { contacted = true; },
+    close: async () => {},
+  };
+  await assert.rejects(runCLI(['--live'], {
+    baseDir: root, home: path.join(root, '.wsadder'), input, output, interactive: true,
+    connect: async () => session,
+  }), /WhatsApp connection was lost/);
+  assert.equal(contacted, false);
+  assert.equal(fs.existsSync(path.join(root, '.wsadder', 'runs')), false);
+  input.destroy();
+});
+
+test('both workbooks preserve other sheets and write status to the physical row', (t) => {
   const root = fixture(t, [
     ['One', '+12025550101', true, false, 'previous'],
     [],
@@ -119,50 +185,130 @@ test('results preserve other sheets and write status to the physical row', (t) =
     ['Three', '2025550103', false],
   ]);
   const input = path.join(root, 'input.xlsx');
-  const before = fs.readFileSync(input);
   const run = fakeCLI(root, ['YES'], {}, '--live');
   assert.equal(run.status, 0, run.stderr);
-  assert.deepEqual(fs.readFileSync(input), before);
-  const output = XLSX.readFile(run.stdout.match(/Results workbook: (.+)/)[1]);
-  assert.equal(output.Sheets.Registrations.E2.v, 'added');
-  assert.equal(output.Sheets.Registrations.E3, undefined);
-  assert.equal(output.Sheets.Registrations.E4.v, 'added');
-  assert.equal(output.Sheets.Registrations.E5.v, 'no consent');
-  assert.equal(output.Sheets.Other.A2.v, 'Keep me');
-  assert.equal(output.Sheets.Other.A3.f, '1+1');
+  assert.match(run.stdout, /Updated source workbook:/);
+  for (const file of [input, run.stdout.match(/Results workbook: (.+)/)[1]]) {
+    const output = XLSX.readFile(file);
+    assert.equal(output.Sheets.Registrations.E2.v, 'added');
+    assert.equal(output.Sheets.Registrations.E3, undefined);
+    assert.equal(output.Sheets.Registrations.E4.v, 'added');
+    assert.equal(output.Sheets.Registrations.E5.v, 'no consent');
+    assert.equal(output.Sheets.Other.A2.v, 'Keep me');
+    assert.equal(output.Sheets.Other.A3.f, '1+1');
+  }
   assert.deepEqual(providerCalls(root).map(call => call.contact), ['12025550101@c.us', '12025550102@c.us']);
+  const updated = fs.readFileSync(input);
   const repeated = fakeCLI(root, ['YES'], {}, '--live');
-  assert.equal(repeated.status, 1);
-  assert.match(repeated.stderr, /already have run/);
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.match(repeated.stdout, /Row 2 One \(\*\*\*0101\): added \(Recorded in run /);
   assert.equal(providerCalls(root).length, 2);
+  assert.deepEqual(fs.readFileSync(input), updated);
 });
 
-test('fallback requires permission and stops on rate limits', (t) => {
+test('a stopped run updates recorded rows, preserves prior statuses, and can resume', (t) => {
   const root = fixture(t, [
-    ['One', '+12025550101', true, false],
-    ['Two', '+12025550102', true, true],
-    ['Three', '+12025550103', true, true],
-    ['Four', '+12025550104', true, true],
+    ['One', '+12025550101', true, false, 'previous'],
+    ['Two', '+12025550102', true, false, 'previous'],
+    ['Three', '+12025550103', true, false, 'keep this status'],
+  ]);
+  const input = path.join(root, 'input.xlsx');
+  const stopped = fakeCLI(root, ['YES'], { codes: { '12025550102': 429 } }, '--live');
+  assert.equal(stopped.status, 1, stopped.stderr);
+  assert.match(stopped.stderr, /rate limit/i);
+  const id = stopped.stdout.match(/Run ID: ([a-f\d-]+)/)[1];
+  const source = XLSX.readFile(input).Sheets.Registrations;
+  const snapshot = XLSX.readFile(stopped.stdout.match(/Results workbook: (.+)/)[1]).Sheets.Registrations;
+  assert.equal(source.E2.v, 'added');
+  assert.equal(source.E3.v, 'failed');
+  assert.equal(source.E4.v, 'keep this status');
+  assert.equal(snapshot.E4.v, 'not attempted');
+
+  const resumed = fakeCLI(root, ['YES'], {}, '--resume', id);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.equal(XLSX.readFile(input).Sheets.Registrations.E4.v, 'added');
+  assert.deepEqual(providerCalls(root).map(call => call.contact), ['12025550101@c.us', '12025550102@c.us', '12025550103@c.us']);
+});
+
+test('default mode adds, DMs people who cannot be added, logs each row live, and stops on rate limits', (t) => {
+  const root = fixture(t, [
+    ['One', '+12025550101', true],
+    ['Two', '+12025550102', true],
+    ['Three', '+12025550103', false, false],
+    ['Four', '+12025550104', true],
+    ['Five', '+12025550105', true],
   ]);
   const result = fakeCLI(root, ['YES'], {
-    codes: { '12025550101': 403, '12025550102': 403, '12025550103': 429 },
-    inviteEligible: ['12025550101', '12025550102'],
-  }, '--live', '--mode', 'fallback');
+    codes: { '12025550102': 403, '12025550105': 429 },
+  }, '--live');
   assert.equal(result.status, 1);
   assert.match(result.stderr, /rate limit/i);
-  assert.doesNotMatch(result.stdout, /FakeFixtureLink|1202555010[1-4]/);
+  assert.match(result.stdout, /Contact actions: direct adds and eligible DM invitations/);
+  assert.match(result.stdout, /\[1\/5\] Row 2 One \(\*\*\*0101\): added/);
+  assert.match(result.stdout, /Row 3 Two \(\*\*\*0102\): could not be added directly/);
+  assert.match(result.stdout, /Row 3 Two \(\*\*\*0102\): invited/);
+  assert.match(result.stdout, /Row 4 Three \(\*\*\*0103\): no consent/);
+  assert.doesNotMatch(result.stdout, /FakeFixtureLink|1202555010[1-5]/);
   assert.deepEqual(providerCalls(root).map(call => [call.kind, call.contact]), [
     ['add', '12025550101@c.us'],
     ['add', '12025550102@c.us'],
     ['invite-link', undefined],
     ['send', '12025550102@c.us'],
-    ['add', '12025550103@c.us'],
+    ['add', '12025550104@c.us'],
+    ['add', '12025550105@c.us'],
   ]);
 });
 
-test('unknown add responses do not send an invite', (t) => {
+test('add mode never sends invites', (t) => {
   const root = fixture(t, [['One', '+12025550101', true, true]]);
-  const result = fakeCLI(root, ['YES'], { codes: { '12025550101': 403 } }, '--live', '--mode', 'fallback');
+  const result = fakeCLI(root, ['YES'], { codes: { '12025550101': 403 } }, '--live', '--mode', 'add');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /invite not sent: 1/);
+  assert.deepEqual(providerCalls(root).map(call => call.kind), ['add']);
+});
+
+test('an unrecognized add refusal is recorded and the batch continues without an invite', (t) => {
+  const root = fixture(t, [['One', '+12025550101', true, true], ['Two', '+12025550102', true, true]]);
+  const result = fakeCLI(root, ['YES'], { codes: { '12025550101': 500 } }, '--live', '--mode', 'fallback');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /not added: 1/);
+  assert.match(result.stdout, /added: 1/);
+  assert.deepEqual(providerCalls(root).map(call => [call.kind, call.contact]), [
+    ['add', '12025550101@c.us'], ['add', '12025550102@c.us'],
+  ]);
+  const id = result.stdout.match(/Run ID: ([a-f\d-]+)/)[1];
+  assert.equal(cli(root, '--follow-up', id, '--output', 'review.json').status, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'review.json'))).rows, [
+    { row: 2, status: 'not added', reason: 'WhatsApp refused the add (code 500)' },
+  ]);
+});
+
+test('a new run after an edited workbook retries refused contacts and skips settled ones', (t) => {
+  const root = fixture(t, [['One', '+12025550101', true], ['Two', '+12025550102', true], ['Three', '+12025550103', true]]);
+  const first = fakeCLI(root, ['YES'], { codes: { '12025550102': 500 } }, '--live', '--mode', 'add');
+  assert.equal(first.status, 0, first.stderr);
+  fs.appendFileSync(path.join(root, 'input.xlsx'), 'edited');
+  fs.rmSync(path.join(root, 'provider.jsonl'));
+  const second = fakeCLI(root, ['YES'], { codes: { '12025550102': 403 } }, '--live');
+  assert.equal(second.status, 0, second.stderr);
+  assert.equal(fs.readFileSync(path.join(root, 'input.xlsx')).subarray(-6).toString(), 'edited');
+  assert.deepEqual(providerCalls(root).map(call => [call.kind, call.contact]), [
+    ['add', '12025550102@c.us'], ['invite-link', undefined], ['send', '12025550102@c.us'],
+  ]);
+  assert.match(second.stdout, /Row 2 One \(\*\*\*0101\): added \(Recorded in run /);
+});
+
+test('an unreadable WhatsApp add reply needs review without stopping the batch', (t) => {
+  const root = fixture(t, [['One', '+12025550101', true, true], ['Two', '+12025550102', true, true]]);
+  const result = fakeCLI(root, ['YES'], { unparsed: ['12025550101'] }, '--live');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Row 2 One \(\*\*\*0101\): needs review \(WSadder could not read the WhatsApp reply \(AddParticipantsResponseSuccess:otherMixin\)\)/);
+  assert.deepEqual(providerCalls(root).map(call => call.kind), ['add', 'add']);
+});
+
+test('an add with no answer for the contact needs review and stops the batch', (t) => {
+  const root = fixture(t, [['One', '+12025550101', true, true], ['Two', '+12025550102', true, true]]);
+  const result = fakeCLI(root, ['YES'], { noAnswer: ['12025550101'] }, '--live', '--mode', 'fallback');
   assert.equal(result.status, 1);
   assert.match(result.stdout, /needs review: 1/);
   assert.deepEqual(providerCalls(root).map(call => call.kind), ['add']);
@@ -206,7 +352,7 @@ test('invite-only skips linked group members and invites eligible nonmembers wit
   ]);
 });
 
-test('two live commands cannot act on the same account concurrently', { timeout: 10_000 }, async (t) => {
+test('two live commands cannot share an account or workbook', { timeout: 10_000 }, async (t) => {
   const root = fixture(t, [['One', '+12025550101', true]]);
   const first = spawn(process.execPath, [fakeEntry, '--live'], {
     cwd: root,
@@ -226,10 +372,45 @@ test('two live commands cannot act on the same account concurrently', { timeout:
   await ready;
   const second = fakeCLI(root, ['YES'], {}, '--live');
   assert.equal(second.status, 1, second.stderr);
-  assert.match(second.stderr, /another live run is active/i);
+  assert.match(second.stderr, /another live run is active for this WhatsApp account/i);
+  const differentAccount = fakeCLI(root, ['YES'], { account: '12025559998@c.us' }, '--live');
+  assert.equal(differentAccount.status, 1, differentAccount.stderr);
+  assert.match(differentAccount.stderr, /another live run is active for this workbook/i);
   first.stdin.end('release');
   assert.deepEqual(await finished, [0, null]);
   assert.equal(providerCalls(root).length, 1);
+});
+
+test('a workbook edited during the run is left alone and the results copy is still saved', async (t) => {
+  const root = fixture(t, [['One', '+12025550101', true]]);
+  const input = path.join(root, 'input.xlsx');
+  let edited;
+  let stdout = '';
+  const output = new Writable({ write(chunk, encoding, callback) { stdout += chunk; callback(); } });
+  await assert.rejects(runCLI(['--live', '--mode', 'add'], {
+    baseDir: root,
+    home: '.wsadder',
+    interactive: true,
+    output,
+    ask: async () => 'YES',
+    connect: async () => ({
+      account: async () => ({ id: 'test-account@c.us' }),
+      getGroup: async id => ({ id, name: 'Example group', participantIds: [] }),
+      lookup: async phone => `${phone}@c.us`,
+      async add() {
+        const wb = XLSX.readFile(input);
+        XLSX.utils.sheet_add_aoa(wb.Sheets.Registrations, [['Edited while running']], { origin: 'A2' });
+        XLSX.writeFile(wb, input);
+        edited = fs.readFileSync(input);
+        return { code: 200 };
+      },
+      assertConnected() {},
+      async close() {},
+    }),
+  }), /source workbook changed during this run/i);
+  assert.deepEqual(fs.readFileSync(input), edited);
+  const copy = stdout.match(/Results workbook: (.+)/)[1];
+  assert.equal(XLSX.readFile(copy).Sheets.Registrations.E2.v, 'added');
 });
 
 test('resume never repeats an acknowledged action without a recorded result', (t) => {
@@ -273,9 +454,10 @@ test('resume never repeats an acknowledged action without a recorded result', (t
   assert.equal(changed.status, 1);
   assert.match(changed.stderr, /changed/i);
   const fresh = fakeCLI(root, ['YES'], scenario, '--live', '--mode', 'fallback');
-  assert.equal(fresh.status, 1);
-  assert.match(fresh.stderr, /contacts already have run/);
-  assert.equal(providerCalls(root).filter(call => call.kind === 'send').length, 1);
+  const callsBefore = providerCalls(root).length;
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stdout, /needs review: 1/);
+  assert.equal(providerCalls(root).length, callsBefore);
 });
 
 test('legacy migration is repeatable and profile mappings stay separate', (t) => {

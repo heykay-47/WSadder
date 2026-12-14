@@ -1,5 +1,5 @@
 diff --git a/node_modules/whatsapp-web.js/src/Client.js b/node_modules/whatsapp-web.js/src/Client.js
-index 62de539..6778272 100644
+index 62de539..5da971e 100644
 --- a/node_modules/whatsapp-web.js/src/Client.js
 +++ b/node_modules/whatsapp-web.js/src/Client.js
 @@ -136,10 +136,16 @@ class Client extends EventEmitter {
@@ -147,16 +147,88 @@ index 62de539..6778272 100644
                      [
                          Cmd,
                          'offline_progress_update_from_bridge',
+@@ -555,9 +610,17 @@ class Client extends EventEmitter {
+                 this.lastLoggedOut = false;
+             }
+ 
+-            const storeAvailable = await this.pupPage.evaluate(() => {
+-                return typeof window.WWebJS !== 'undefined';
+-            });
++            let storeAvailable;
++            try {
++                storeAvailable = await this.pupPage.evaluate(() => {
++                    return typeof window.WWebJS !== 'undefined';
++                });
++            } catch (error) {
++                if (error?.name === 'TargetCloseError') {
++                    return;
++                }
++                throw error;
++            }
+ 
+             if (!isLogout && storeAvailable) return;
+ 
 diff --git a/node_modules/whatsapp-web.js/src/structures/GroupChat.js b/node_modules/whatsapp-web.js/src/structures/GroupChat.js
+index 6bc64ff..2315ed2 100644
 --- a/node_modules/whatsapp-web.js/src/structures/GroupChat.js
 +++ b/node_modules/whatsapp-web.js/src/structures/GroupChat.js
-@@ -202,6 +202,9 @@ class GroupChat extends Chat {
+@@ -202,6 +202,10 @@ class GroupChat extends Chat {
                      participantData[pId].code = rpcResultCode;
                      participantData[pId].message =
                          errorCodes[rpcResultCode] || errorCodes.default;
 +                    participantData[pId].canSendPrivateInvite =
 +                        rpcResultCode === 403 &&
 +                        rpcResult.name === 'ParticipantRequestCodeCanBeSent';
-
++                    participantData[pId].shape = rpcResult.shape;
+ 
                      if (autoSendInviteV4 && rpcResultCode === 403) {
                          let userChat,
+diff --git a/node_modules/whatsapp-web.js/src/util/Injected/Utils.js b/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
+index cc8f47f..ec368a5 100644
+--- a/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
++++ b/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
+@@ -1518,15 +1518,31 @@ exports.LoadUtils = () => {
+             rpcResult = await window
+                 .require('WASmaxGroupsAddParticipantsRPC')
+                 .sendAddParticipantsRPC({ participantArgs, iqTo });
+-            resultArgs =
+-                rpcResult.value.addParticipant[0]
+-                    .addParticipantsParticipantAddedOrNonRegisteredWaUserParticipantErrorLidResponseMixinGroup
+-                    .value.addParticipantsParticipantMixins;
+         } catch (ignoredError) {
+             data.code = 400;
+             return data;
+         }
+ 
++        if (rpcResult?.name === 'AddParticipantsResponseSuccess') {
++            // WhatsApp wraps each participant result in a mixin whose key
++            // varies by outcome; find it instead of assuming one key.
++            const entry = rpcResult.value?.addParticipant?.[0];
++            resultArgs = Object.values(entry ?? {}).find(
++                (mixin) => mixin?.value?.addParticipantsParticipantMixins,
++            )?.value.addParticipantsParticipantMixins;
++            if (!resultArgs) {
++                // Field names and variant tags only, never values.
++                const describe = (node, depth) => {
++                    if (!node || typeof node !== 'object' || depth > 3) return '';
++                    const tag = typeof node.name === 'string' ? `<${node.name}>` : '';
++                    const keys = Object.keys(node).filter((key) => key !== 'name');
++                    return `${tag}{${keys.map((key) => key + describe(node[key], depth + 1)).join(',')}}`;
++                };
++                data.shape = `${rpcResult.name}:${describe(entry, 0)}`.slice(0, 280);
++                return data;
++            }
++        }
++
+         if (rpcResult.name === 'AddParticipantsResponseSuccess') {
+             const code = resultArgs?.value.error || '200';
+             data.name = resultArgs?.name;
+@@ -1541,6 +1557,8 @@ exports.LoadUtils = () => {
+         } else if (rpcResult.name === 'AddParticipantsResponseServerError') {
+             const { code: code } = rpcResult.value.errorServerErrors.value;
+             data.code = +code;
++        } else {
++            data.shape = String(rpcResult?.name);
+         }
+ 
+         return data;
