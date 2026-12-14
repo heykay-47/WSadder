@@ -317,6 +317,7 @@ async function executeBatch(ctx, session, group, account, workbook, settings, mo
     } catch (error) {
       const knownStops = new Map([
         ['WA_DISCONNECTED', 'The WhatsApp connection was lost.'],
+        ['WA_LOGGED_OUT', 'WhatsApp logged this computer out.'],
         ['WA_MUTATION_TIMEOUT', 'A WhatsApp action timed out. Its outcome needs review.'],
         ['WA_MUTATION_UNCERTAIN', 'WhatsApp did not confirm an action. Its outcome needs review.'],
         ['WA_RATE_LIMITED', 'WhatsApp is limiting contact actions.'],
