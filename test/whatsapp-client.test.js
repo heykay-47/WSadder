@@ -5,7 +5,7 @@ const { EventEmitter, getEventListeners } = require('node:events');
 const test = require('node:test');
 const { Client } = require('whatsapp-web.js');
 const { TargetCloseError } = require('puppeteer-core/internal/common/Errors.js');
-const { connectWhatsApp } = require('../lib/whatsapp-client');
+const { connectWhatsApp, createBrowserClient } = require('../lib/whatsapp-client');
 
 const groupId = '100000000000000001@g.us';
 const otherGroupId = '100000000000000002@g.us';
@@ -527,7 +527,7 @@ test('a main-frame route change keeps a ready session open', async () => {
   session.assertConnected();
   assert.equal(client.destroyCalls, 0);
   client.emit('disconnected', 'LOGOUT');
-  assert.throws(() => session.assertConnected(), expectCode('WA_DISCONNECTED'));
+  assert.throws(() => session.assertConnected(), expectCode('WA_LOGGED_OUT'));
   await session.close();
 });
 
@@ -590,4 +590,74 @@ test('an unreadable add reply reaches the runner as unparsed, with its shape', a
   const session = await connect(client);
   assert.deepEqual(await session.add(groupId, contactId), { code: null, status: 'unparsed', shape: 'AddParticipantsResponseSuccess:otherMixin' });
   await session.close();
+});
+
+test('a WhatsApp logout runs through the library handler without crashing', async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const authDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsadder-auth-'));
+  t.after(() => fs.rmSync(authDir, { recursive: true, force: true }));
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  t.after(() => process.off('unhandledRejection', onUnhandled));
+  const logoutFrame = { parentFrame: () => null, url: () => 'https://web.whatsapp.com/?post_logout=1' };
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  function start({ onInitialized, onInject }) {
+    const page = new EventEmitter();
+    page.evaluate = async () => false;
+    page.isClosed = () => false;
+    let client;
+    const lines = [];
+    const connection = connectWhatsApp({ authDir, output: (line) => lines.push(line) }, {
+      maxStartupAttempts: 1, startupTimeoutMs: 2_000, cleanupTimeoutMs: 500, printQr: () => {},
+      createClient: (args) => {
+        client = createBrowserClient({ ...args, authDir });
+        client.destroy = async () => {};
+        client.inject = async () => onInject(client);
+        client.initialize = async () => {
+          await client.authStrategy.beforeBrowserInitialized();
+          client.pupBrowser = Object.assign(new EventEmitter(), { connected: true });
+          client.pupPage = page;
+          await client.authStrategy.afterBrowserInitialized();
+          client._registerFramenavigatedHandler();
+          onInitialized(client);
+        };
+        return client;
+      },
+    });
+    return { connection, lines, logout: () => page.emit('framenavigated', logoutFrame) };
+  }
+
+  await t.test('before ready, the library goes on to a fresh QR code', async () => {
+    let linked;
+    const attempt = start({
+      onInitialized: () => attempt.logout(),
+      onInject: (client) => {
+        client.emit('qr', 'fresh-qr');
+        linked = () => client.emit('ready');
+      },
+    });
+    await settle();
+    assert.ok(attempt.lines.some((line) => /logged this computer out/i.test(line)));
+    assert.ok(attempt.lines.some((line) => line.includes('Link a device')));
+    linked();
+    const session = await attempt.connection;
+    session.assertConnected();
+    await session.close();
+    assert.deepEqual(unhandled, []);
+  });
+
+  await t.test('after ready, the session stops with a logout error', async () => {
+    const attempt = start({ onInitialized: (client) => client.emit('ready'), onInject: () => {} });
+    const session = await attempt.connection;
+    attempt.logout();
+    await settle();
+    assert.throws(() => session.assertConnected(), (error) => error.code === 'WA_LOGGED_OUT' &&
+      error.message === 'WhatsApp logged this computer out. Run npm start again and scan the QR code to link it.');
+    await session.close();
+    assert.deepEqual(unhandled, []);
+  });
 });
