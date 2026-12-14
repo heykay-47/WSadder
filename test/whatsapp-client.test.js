@@ -205,6 +205,30 @@ test('only a live, ready session resolves startup', async (t) => {
     assert.equal(client.destroyCalls, 1);
   });
 
+  for (const [state, code] of [['CONNECTED', 'WA_PHONE_SYNC'], ['OPENING', 'WA_STARTUP_TIMEOUT']]) {
+    await t.test(`a load timeout with the socket ${state} fails with ${code}`, async () => {
+      const lines = [];
+      const client = new FakeClient(neverSettles);
+      const previous = globalThis.window;
+      globalThis.window = { require: (name) => name === 'WAWebSocketModel' ? { Socket: { state } } : undefined };
+      client.pupPage.evaluate = async (read, ...args) => read(...args);
+      try {
+        await assert.rejects(connect(client, {
+          output: (line) => lines.push(line),
+          dependencies: { startupTimeoutMs: 20, maxStartupAttempts: 2, retryDelayMs: 0 },
+        }), (error) => {
+          expectCode(code)(error);
+          if (code === 'WA_PHONE_SYNC') assert.match(error.message, /waiting for messages from your phone/);
+          return true;
+        });
+      } finally {
+        globalThis.window = previous;
+      }
+      assert.equal(lines.filter((line) => line.startsWith('Starting WhatsApp Web')).length, 1);
+      assert.equal(client.destroyCalls, 1);
+    });
+  }
+
   await t.test('a launch error is distinct from authentication failure', async () => {
     const client = new FakeClient(() => { throw new Error(privateError); });
     client.pupBrowser = null;

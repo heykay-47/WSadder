@@ -217,6 +217,11 @@ test('a stopped run updates recorded rows, preserves prior statuses, and can res
   assert.equal(stopped.status, 1, stopped.stderr);
   assert.match(stopped.stderr, /rate limit/i);
   const id = stopped.stdout.match(/Run ID: ([a-f\d-]+)/)[1];
+  const journal = fs.readFileSync(path.join(root, '.wsadder', 'runs', id, 'journal.jsonl'), 'utf8')
+    .trim().split('\n').map(line => JSON.parse(line));
+  const stop = journal.find(event => event.kind === 'response' && event.stop);
+  assert.equal(stop.code, 429);
+  assert.equal(stop.status, 'failed');
   const source = XLSX.readFile(input).Sheets.Registrations;
   const snapshot = XLSX.readFile(stopped.stdout.match(/Results workbook: (.+)/)[1]).Sheets.Registrations;
   assert.equal(source.E2.v, 'added');
