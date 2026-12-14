@@ -539,6 +539,12 @@ test('the add reply parser finds the participant result under any wrapper key', 
     const success = (key, mixins) => ({ name: 'AddParticipantsResponseSuccess', value: { addParticipant: [{ [key]: { value: { addParticipantsParticipantMixins: mixins } } }] } });
     const original = 'addParticipantsParticipantAddedOrNonRegisteredWaUserParticipantErrorLidResponseMixinGroup';
     assert.equal((await parse(success(original, { value: {} }))).code, 200);
+    const added = await parse({ name: 'AddParticipantsResponseSuccess', value: { addParticipant: [{ [original]: {
+      name: 'AddParticipantsParticipantAddedResponse',
+      value: { jid: 'user', joinTime: 1, phoneNumberMixin: { phoneNumber: 'user' }, usernameAttMixin: null, addParticipantsParticipantMixins: null },
+    } }] } });
+    assert.equal(added.code, 200);
+    assert.equal(added.shape, undefined);
     const refused = await parse(success('someOtherMixinGroup', { name: 'ParticipantRequestCodeCanBeSent', value: { error: '403', addRequestCode: 'c' } }));
     assert.equal(refused.code, 403);
     assert.equal(refused.name, 'ParticipantRequestCodeCanBeSent');
