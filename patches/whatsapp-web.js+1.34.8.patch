@@ -184,10 +184,10 @@ index 6bc64ff..2315ed2 100644
                      if (autoSendInviteV4 && rpcResultCode === 403) {
                          let userChat,
 diff --git a/node_modules/whatsapp-web.js/src/util/Injected/Utils.js b/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
-index cc8f47f..ec368a5 100644
+index cc8f47f..6e558c5 100644
 --- a/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
 +++ b/node_modules/whatsapp-web.js/src/util/Injected/Utils.js
-@@ -1518,15 +1518,31 @@ exports.LoadUtils = () => {
+@@ -1518,15 +1518,36 @@ exports.LoadUtils = () => {
              rpcResult = await window
                  .require('WASmaxGroupsAddParticipantsRPC')
                  .sendAddParticipantsRPC({ participantArgs, iqTo });
@@ -204,10 +204,15 @@ index cc8f47f..ec368a5 100644
 +            // WhatsApp wraps each participant result in a mixin whose key
 +            // varies by outcome; find it instead of assuming one key.
 +            const entry = rpcResult.value?.addParticipant?.[0];
-+            resultArgs = Object.values(entry ?? {}).find(
++            const mixins = Object.values(entry ?? {});
++            resultArgs = mixins.find(
 +                (mixin) => mixin?.value?.addParticipantsParticipantMixins,
 +            )?.value.addParticipantsParticipantMixins;
-+            if (!resultArgs) {
++            // A plain add carries no participant mixins; it means 200.
++            const added = mixins.some(
++                (mixin) => mixin?.name === 'AddParticipantsParticipantAddedResponse',
++            );
++            if (!resultArgs && !added) {
 +                // Field names and variant tags only, never values.
 +                const describe = (node, depth) => {
 +                    if (!node || typeof node !== 'object' || depth > 3) return '';
@@ -223,7 +228,7 @@ index cc8f47f..ec368a5 100644
          if (rpcResult.name === 'AddParticipantsResponseSuccess') {
              const code = resultArgs?.value.error || '200';
              data.name = resultArgs?.name;
-@@ -1541,6 +1557,8 @@ exports.LoadUtils = () => {
+@@ -1541,6 +1562,8 @@ exports.LoadUtils = () => {
          } else if (rpcResult.name === 'AddParticipantsResponseServerError') {
              const { code: code } = rpcResult.value.errorServerErrors.value;
              data.code = +code;
