@@ -74,9 +74,11 @@ An invitation run shows a sample message with a placeholder instead of the real 
 
 ## Recover a run and review results
 
-Each live run records a run ID. When the batch ends, WSadder updates the `WhatsApp Add Status` column on the selected sheet in the source workbook. Rows marked `not attempted` in the run keep their previous status in the source.
+Each live run records a run ID. WSadder updates the `WhatsApp Add Status` column on the selected sheet in the source workbook as each row finishes. Rows marked `not attempted` in the run keep their previous status in the source. Close the workbook in Excel during a run. If the file changes while WSadder runs, WSadder prints a warning, leaves the file alone, and keeps processing contacts.
 
-WSadder also saves a new `.xlsx` file in the run directory. The copy shows all outcomes for that run and may omit Excel objects such as charts, drawings, or tables. If WSadder cannot update the source workbook, use the path printed after `Results workbook:` to find the copy.
+Press Ctrl+C to stop a live run early. WSadder finishes the contact in progress, saves its status, and then stops before the next contact. Press Ctrl+C again to quit at once. Continue a stopped run with `npm run resume -- RUN_ID`.
+
+WSadder also saves a new `.xlsx` file in the run directory when the run ends. The copy shows all outcomes for that run and may omit Excel objects such as charts, drawings, or tables. If WSadder cannot update the source workbook, use the path printed after `Results workbook:` to find the copy.
 
 ```bash
 npm run history

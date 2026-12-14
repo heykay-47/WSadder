@@ -187,7 +187,7 @@ test('both workbooks preserve other sheets and write status to the physical row'
   const input = path.join(root, 'input.xlsx');
   const run = fakeCLI(root, ['YES'], {}, '--live');
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /Updated source workbook:/);
+  assert.match(run.stdout, /source workbook was updated as each row finished/i);
   for (const file of [input, run.stdout.match(/Results workbook: (.+)/)[1]]) {
     const output = XLSX.readFile(file);
     assert.equal(output.Sheets.Registrations.E2.v, 'added');
@@ -357,39 +357,142 @@ test('invite-only skips linked group members and invites eligible nonmembers wit
   ]);
 });
 
-test('two live commands cannot share an account or workbook', { timeout: 10_000 }, async (t) => {
-  const root = fixture(t, [['One', '+12025550101', true]]);
-  const first = spawn(process.execPath, [fakeEntry, '--live'], {
+// Starts the fake CLI in the background so a test can act while it holds an add.
+function backgroundCLI(t, root, scenario, ...args) {
+  const child = spawn(process.execPath, [fakeEntry, ...args], {
     cwd: root,
     env: { ...process.env, WSADDER_HOME: path.join(root, '.wsadder'),
-      FIXTURE_ANSWERS: '["YES"]', FIXTURE_SCENARIO: '{"holdOnAdd":true}' },
+      FIXTURE_ANSWERS: '["YES"]', FIXTURE_SCENARIO: JSON.stringify(scenario) },
   });
-  t.after(() => first.kill());
-  const finished = once(first, 'exit');
-  const ready = new Promise((resolve, reject) => {
-    first.once('exit', () => reject(new Error('First fixture exited before reaching the add.')));
-    let output = '';
-    first.stdout.on('data', chunk => {
-      output += chunk;
-      if (output.includes('Fixture is waiting for release.')) resolve();
-    });
-  });
-  await ready;
+  t.after(() => child.kill('SIGKILL'));
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  const exited = once(child, 'exit');
+  return {
+    child,
+    output: () => stdout,
+    waitFor(text) {
+      return new Promise((resolve, reject) => {
+        const check = () => {
+          if (stdout.includes(text)) {
+            child.stdout.off('data', check);
+            resolve();
+          }
+        };
+        child.once('exit', () => reject(new Error(`The fixture exited before printing "${text}".\n${stdout}\n${stderr}`)));
+        child.stdout.on('data', check);
+        check();
+      });
+    },
+    async finished() {
+      const [code, signal] = await exited;
+      return { code, signal, stdout, stderr };
+    },
+  };
+}
+
+test('two live commands cannot share an account or workbook', { timeout: 10_000 }, async (t) => {
+  const root = fixture(t, [['One', '+12025550101', true]]);
+  const first = backgroundCLI(t, root, { holdOnAdd: true }, '--live');
+  await first.waitFor('Fixture is waiting for release.');
   const second = fakeCLI(root, ['YES'], {}, '--live');
   assert.equal(second.status, 1, second.stderr);
   assert.match(second.stderr, /another live run is active for this WhatsApp account/i);
   const differentAccount = fakeCLI(root, ['YES'], { account: '12025559998@c.us' }, '--live');
   assert.equal(differentAccount.status, 1, differentAccount.stderr);
   assert.match(differentAccount.stderr, /another live run is active for this workbook/i);
-  first.stdin.end('release');
-  assert.deepEqual(await finished, [0, null]);
+  first.child.stdin.end('release');
+  const done = await first.finished();
+  assert.deepEqual([done.code, done.signal], [0, null], done.stderr);
   assert.equal(providerCalls(root).length, 1);
 });
 
-test('a workbook edited during the run is left alone and the results copy is still saved', async (t) => {
+test('the source workbook shows each finished row while later contacts are still running', { timeout: 10_000 }, async (t) => {
+  const root = fixture(t, [['One', '+12025550101', true], ['Two', '+12025550102', true]]);
+  const input = path.join(root, 'input.xlsx');
+  const run = backgroundCLI(t, root, { holdOnAdd: '12025550102' }, '--live');
+  await run.waitFor('Fixture is waiting for release.');
+  const during = XLSX.readFile(input).Sheets.Registrations;
+  assert.equal(during.E1?.v, 'WhatsApp Add Status');
+  assert.equal(during.E2?.v, 'added');
+  assert.equal(during.E3, undefined);
+  run.child.stdin.end('release');
+  const done = await run.finished();
+  assert.equal(done.code, 0, done.stderr);
+  assert.match(done.stdout, /source workbook was updated as each row finished/i);
+  const after = XLSX.readFile(input).Sheets.Registrations;
+  assert.equal(after.E2.v, 'added');
+  assert.equal(after.E3.v, 'added');
+  assert.equal(after.E1.v, 'WhatsApp Add Status');
+});
+
+test('Ctrl+C finishes the current contact, saves its status, and stops before the next one', { timeout: 10_000 }, async (t) => {
+  const root = fixture(t, [
+    ['One', '+12025550101', true], ['Two', '+12025550102', true], ['Three', '+12025550103', true],
+  ]);
+  const input = path.join(root, 'input.xlsx');
+  const run = backgroundCLI(t, root, { holdOnAdd: '12025550101' }, '--live');
+  await run.waitFor('Fixture is waiting for release.');
+  run.child.kill('SIGINT');
+  await run.waitFor('Stopping after the current contact. Press Ctrl+C again to quit now.');
+  run.child.stdin.end('release');
+  const done = await run.finished();
+  assert.deepEqual([done.code, done.signal], [130, null], done.stderr);
+  assert.deepEqual(providerCalls(root).map(call => call.contact), ['12025550101@c.us']);
+  const id = done.stdout.match(/Run ID: ([a-f\d-]+)/)[1];
+  const journal = fs.readFileSync(path.join(root, '.wsadder', 'runs', id, 'journal.jsonl'), 'utf8')
+    .trim().split('\n').slice(1).map(line => JSON.parse(line));
+  assert.deepEqual(journal.filter(event => event.kind === 'response').map(event => [event.row, event.status]), [[2, 'added']]);
+  const source = XLSX.readFile(input).Sheets.Registrations;
+  assert.equal(source.E2.v, 'added');
+  assert.equal(source.E3, undefined);
+  const copy = XLSX.readFile(done.stdout.match(/Results workbook: (.+)/)[1]).Sheets.Registrations;
+  assert.equal(copy.E2.v, 'added');
+  assert.equal(copy.E3.v, 'not attempted');
+  assert.equal(copy.E4.v, 'not attempted');
+  assert.match(done.stderr, /stopped/i);
+
+  const resumed = fakeCLI(root, ['YES'], {}, '--resume', id);
+  assert.equal(resumed.status, 0, resumed.stderr);
+  assert.deepEqual(['E2', 'E3', 'E4'].map(ref => XLSX.readFile(input).Sheets.Registrations[ref].v), ['added', 'added', 'added']);
+});
+
+test('Ctrl+C during the wait between contacts records nothing for the next row', { timeout: 10_000 }, async (t) => {
+  const root = fixture(t, [['One', '+12025550101', true], ['Two', '+12025550102', true]]);
+  const config = path.join(root, 'config.json');
+  fs.writeFileSync(config, JSON.stringify({ ...JSON.parse(fs.readFileSync(config)), delayMsBetweenAdds: 60_000 }));
+  const run = backgroundCLI(t, root, {}, '--live');
+  await run.waitFor('Row 2 One (***0101): added');
+  run.child.kill('SIGINT');
+  const done = await run.finished();
+  assert.equal(done.code, 130, done.stderr);
+  assert.deepEqual(providerCalls(root).map(call => call.contact), ['12025550101@c.us']);
+  const id = done.stdout.match(/Run ID: ([a-f\d-]+)/)[1];
+  const journal = fs.readFileSync(path.join(root, '.wsadder', 'runs', id, 'journal.jsonl'), 'utf8')
+    .trim().split('\n').slice(1).map(line => JSON.parse(line));
+  assert.deepEqual(journal.filter(event => event.row === 3), []);
+  assert.equal(XLSX.readFile(path.join(root, 'input.xlsx')).Sheets.Registrations.E3, undefined);
+});
+
+test('a second Ctrl+C quits at once', { timeout: 10_000 }, async (t) => {
   const root = fixture(t, [['One', '+12025550101', true]]);
+  const run = backgroundCLI(t, root, { holdOnAdd: true }, '--live');
+  await run.waitFor('Fixture is waiting for release.');
+  run.child.kill('SIGINT');
+  await run.waitFor('Press Ctrl+C again to quit now.');
+  run.child.kill('SIGINT');
+  const done = await run.finished();
+  assert.equal(done.code, 130);
+  assert.doesNotMatch(done.stdout, /Results workbook/);
+});
+
+test('a workbook edited during the run is left alone and the results copy is still saved', async (t) => {
+  const root = fixture(t, [['One', '+12025550101', true], ['Two', '+12025550102', true]]);
   const input = path.join(root, 'input.xlsx');
   let edited;
+  let adds = 0;
   let stdout = '';
   const output = new Writable({ write(chunk, encoding, callback) { stdout += chunk; callback(); } });
   await assert.rejects(runCLI(['--live', '--mode', 'add'], {
@@ -403,19 +506,24 @@ test('a workbook edited during the run is left alone and the results copy is sti
       getGroup: async id => ({ id, name: 'Example group', participantIds: [] }),
       lookup: async phone => `${phone}@c.us`,
       async add() {
-        const wb = XLSX.readFile(input);
-        XLSX.utils.sheet_add_aoa(wb.Sheets.Registrations, [['Edited while running']], { origin: 'A2' });
-        XLSX.writeFile(wb, input);
-        edited = fs.readFileSync(input);
+        if (++adds === 1) {
+          const wb = XLSX.readFile(input);
+          XLSX.utils.sheet_add_aoa(wb.Sheets.Registrations, [['Edited while running']], { origin: 'A2' });
+          XLSX.writeFile(wb, input);
+          edited = fs.readFileSync(input);
+        }
         return { code: 200 };
       },
       assertConnected() {},
       async close() {},
     }),
-  }), /source workbook changed during this run/i);
+  }), /source workbook was not fully updated.*changed during this run/is);
+  assert.equal(adds, 2);
   assert.deepEqual(fs.readFileSync(input), edited);
-  const copy = stdout.match(/Results workbook: (.+)/)[1];
-  assert.equal(XLSX.readFile(copy).Sheets.Registrations.E2.v, 'added');
+  assert.equal(stdout.match(/Warning: .*source workbook changed during this run/gi)?.length, 1);
+  const copy = XLSX.readFile(stdout.match(/Results workbook: (.+)/)[1]).Sheets.Registrations;
+  assert.equal(copy.E2.v, 'added');
+  assert.equal(copy.E3.v, 'added');
 });
 
 test('resume never repeats an acknowledged action without a recorded result', (t) => {

@@ -1,11 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const readline = require('node:readline');
+const { addAbortListener } = require('node:events');
 const { createHash } = require('node:crypto');
 const { createSettingsStore, profileName, writeNew } = require('./lib/settings');
 const { countryCode, exportLimitations, loadRows, readWorkbook, resultsBuffer, sheetHeaders } = require('./lib/workbook');
 const { createRun, forAccount, forWorkbook, journal, listRuns, priorOutcomes, readRun, runReport } = require('./lib/run-log');
-const { matchesRunWorkbook, readCurrentSource, writeSourceStatuses } = require('./lib/workbook-writeback');
+const { matchesRunWorkbook, openSourceWriter } = require('./lib/workbook-writeback');
 const { MODES, actionsAllowed, maskPhone, processRows, renderInvite } = require('./lib/run');
 
 const HELP = `WSadder
@@ -240,7 +241,8 @@ async function confirm(ctx, account, group, workbook, settings, mode, count, ses
   }
   const limitation = exportLimitations(workbook);
   if (limitation) ctx.show(limitation);
-  ctx.show('This run updates the WhatsApp Add Status column in the source workbook and saves a separate results copy.');
+  ctx.show('This run updates the WhatsApp Add Status column in the source workbook as each row finishes and saves a separate results copy.');
+  ctx.show('Press Ctrl+C to stop after the current contact.');
   const answer = await ctx.ask('Type YES to confirm this group and these contact actions: ', session.signal);
   session.assertConnected();
   return answer === 'YES';
@@ -297,7 +299,7 @@ function liveLog(ctx, workbook, report) {
 async function executeBatch(ctx, session, group, account, workbook, settings, mode, previous) {
   const sourceFile = fs.realpathSync(workbook.filePath);
   return forAccount(ctx.home, account.id, () => forWorkbook(ctx.home, sourceFile, async () => {
-    readCurrentSource(workbook, sourceFile);
+    const source = openSourceWriter(workbook, sourceFile);
     let run = previous ? readRun(ctx.home, previous.meta.id) : null;
     run ??= createRun(ctx.home, {
       profile: ctx.profile, accountId: account.id, groupId: group.id, mode,
@@ -308,11 +310,31 @@ async function executeBatch(ctx, session, group, account, workbook, settings, mo
     ctx.show(`Run ID: ${run.meta.id}`);
     const log = journal(run);
     const live = liveLog(ctx, workbook, runReport(run));
+    let sourceProblem = null;
+    const updateSource = rows => {
+      if (sourceProblem) return;
+      try {
+        source.write(run, rows.map(({ row, status }) => [row, status]));
+      } catch (error) {
+        sourceProblem = error.message;
+        ctx.show(`Warning: ${display(error.message)} WSadder will keep going but stops updating the source workbook. The results copy will have every status.`);
+      }
+    };
+    updateSource(runReport(run).rows);
     let stopped;
+    let userStopped = false;
     try {
       stopped = await processRows({
         session, group, settings, mode, rows: workbook.rows, events: run.events, signal: ctx.signal, prior,
-        journal: { append(event) { log.append(event); live(event); } },
+        journal: {
+          append(event) {
+            log.append(event);
+            live(event);
+            if (event.kind === 'result' || event.kind === 'response') {
+              updateSource(runReport(run).rows.filter(({ row }) => row === event.row));
+            }
+          },
+        },
       });
     } catch (error) {
       const knownStops = new Map([
@@ -322,27 +344,29 @@ async function executeBatch(ctx, session, group, account, workbook, settings, mo
         ['WA_MUTATION_UNCERTAIN', 'WhatsApp did not confirm an action. Its outcome needs review.'],
         ['WA_RATE_LIMITED', 'WhatsApp is limiting contact actions.'],
       ]);
-      stopped = knownStops.get(error?.code) ?? 'The run was interrupted or could not record a result.';
+      const reason = knownStops.get(error?.code);
+      if (!reason && ctx.signal?.aborted) userStopped = true;
+      else stopped = reason ?? 'The run was interrupted or could not record a result.';
     } finally {
       log.close();
     }
     const report = runReport(run);
+    updateSource(report.rows);
     ctx.show(formatCounts(report.counts));
     try {
       ctx.show(`Results workbook: ${display(exportResults(run, workbook, report))}`);
     } catch {
       throw new Error(`Could not export the results workbook. The journal is available through --history and --resume ${run.meta.id}.`);
     }
-    try {
-      if (writeSourceStatuses(run, { ...workbook, filePath: sourceFile }, report.rows)) {
-        ctx.show(`Updated source workbook: ${display(workbook.filePath)}`);
-      }
-    } catch (error) {
-      throw new Error(`Could not update the source workbook. The results copy is available. ${error.message}`);
+    if (!sourceProblem && source.wrote()) {
+      ctx.show(`The source workbook was updated as each row finished: ${display(workbook.filePath)}`);
     }
-    if (stopped) {
-      throw new Error(`${stopped} Review run ${run.meta.id} with --follow-up before resuming.`);
-    }
+    const problems = [
+      userStopped && `Stopped. Continue the rows not yet attempted with npm run resume -- ${run.meta.id}`,
+      stopped && `${stopped} Review run ${run.meta.id} with --follow-up before resuming.`,
+      sourceProblem && `The source workbook was not fully updated: ${sourceProblem} Use the results copy for every status.`,
+    ].filter(Boolean);
+    if (problems.length) throw new Error(problems.join('\n'));
     if (report.counts['needs review']) ctx.show('Review uncertain rows before contacting those people again.');
   }));
 }
@@ -360,7 +384,11 @@ async function executeLive(ctx, args, settings, previous) {
   if (mode !== 'add') renderInvite(settings, 'Example participant', '[group invite link]');
   if (!ctx.interactive) throw new Error('Live runs need an interactive terminal and confirmation.');
   if (groupsOnly) ctx.show('No valid rows consented to the enabled contact actions. Reading WhatsApp groups only.');
-  const session = await ctx.connect({ authDir: ctx.store.authDir, output: ctx.output, signal: ctx.signal });
+  // Ctrl+C closes WhatsApp at once until contacts are being processed. After
+  // that it only stops the batch, so the action in progress can finish.
+  const connection = new AbortController();
+  const forwardStop = ctx.signal && addAbortListener(ctx.signal, () => connection.abort(ctx.signal.reason));
+  const session = await ctx.connect({ authDir: ctx.store.authDir, output: ctx.output, signal: connection.signal });
   try {
     if (groupsOnly) {
       printGroups(ctx, await session.listGroups());
@@ -382,8 +410,10 @@ async function executeLive(ctx, args, settings, previous) {
     }
     ctx.signal?.throwIfAborted();
     session.assertConnected();
+    forwardStop?.[Symbol.dispose]();
     await executeBatch(ctx, session, group, account, workbook, settings, mode, previous);
   } finally {
+    forwardStop?.[Symbol.dispose]();
     await session.close();
   }
 }
@@ -475,20 +505,29 @@ async function runCLI(argv, options = {}) {
   }
 }
 
-if (require.main === module) {
+// WSadder owns shutdown: the first signal lets the current contact finish and
+// the run save its statuses. A second one exits at once, and Puppeteer's exit
+// hook still closes Chrome.
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+function main(argv, options = {}) {
   const abort = new AbortController();
-  const onSignal = () => abort.abort();
-  process.once('SIGINT', onSignal);
-  process.once('SIGTERM', onSignal);
-  runCLI(process.argv.slice(2), { signal: abort.signal })
+  const onSignal = () => {
+    if (abort.signal.aborted) process.exit(130);
+    process.stdout.write('Stopping after the current contact. Press Ctrl+C again to quit now.\n');
+    abort.abort();
+  };
+  for (const name of STOP_SIGNALS) process.on(name, onSignal);
+  return runCLI(argv, { ...options, signal: abort.signal })
     .catch(error => {
       console.error(display(error.message));
       process.exitCode = abort.signal.aborted ? 130 : 1;
     })
     .finally(() => {
-      process.removeListener('SIGINT', onSignal);
-      process.removeListener('SIGTERM', onSignal);
+      for (const name of STOP_SIGNALS) process.removeListener(name, onSignal);
     });
 }
 
-module.exports = { runCLI };
+if (require.main === module) main(process.argv.slice(2));
+
+module.exports = { main, runCLI };

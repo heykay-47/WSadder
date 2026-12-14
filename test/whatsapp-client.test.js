@@ -592,6 +592,30 @@ test('an unreadable add reply reaches the runner as unparsed, with its shape', a
   await session.close();
 });
 
+test('Chrome launches without Puppeteer signal handlers, so WSadder owns Ctrl+C', async (t) => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const puppeteer = require('puppeteer');
+  const authDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wsadder-auth-'));
+  const original = puppeteer.launch;
+  t.after(() => {
+    puppeteer.launch = original;
+    fs.rmSync(authDir, { recursive: true, force: true });
+  });
+  let launched;
+  const stopLaunch = new Error('launch stopped by test');
+  puppeteer.launch = async (options) => {
+    launched = options;
+    throw stopLaunch;
+  };
+  const client = createBrowserClient({ authDir, signal: new AbortController().signal, watchBrowser: () => {} });
+  await assert.rejects(client.initialize(), (error) => error === stopLaunch);
+  assert.equal(launched.handleSIGINT, false);
+  assert.equal(launched.handleSIGTERM, false);
+  assert.equal(launched.handleSIGHUP, false);
+});
+
 test('a WhatsApp logout runs through the library handler without crashing', async (t) => {
   const fs = require('node:fs');
   const os = require('node:os');
